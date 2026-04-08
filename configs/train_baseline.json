@@ -1,0 +1,26 @@
+{
+  "model": {
+    "name": "unet",
+    "encoder": "efficientnet-b0",
+    "num_classes": 4,
+    "encoder_weights": "imagenet",
+    "activation": null,
+    "freeze_encoder": false
+  },
+  "data": {
+    "train_split": "data/splits/train_split.csv",
+    "val_split": "data/splits/val_split.csv",
+    "train_images_dir": "train_images"
+  },
+  "training": {
+    "epochs": 50,
+    "batch_size": 4,
+    "learning_rate": 0.0004,
+    "weight_decay": 0.01,
+    "grad_accumulation": 4,
+    "num_workers": 2,
+    "use_amp": true,
+    "early_stopping_patience": 10,
+    "output_dir": "outputs/baseline_unet"
+  }
+}

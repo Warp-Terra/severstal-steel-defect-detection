@@ -1,0 +1,4 @@
+split,num_images,num_annotations,class_1,class_2,class_3,class_4
+train,5337,5683,719,199,4123,642
+val,1329,1412,178,48,1027,159
+total,6666,7095,897,247,5150,801
