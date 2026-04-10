@@ -118,8 +118,36 @@ def test_trainer_validate():
 
     assert 'loss' in metrics
     assert 'dice' in metrics
+    assert 'soft_dice' in metrics
     assert 'dice_per_class' in metrics
     assert len(metrics['dice_per_class']) == 4
+
+
+def test_calculate_dice_soft_uses_probabilities():
+    """测试 soft dice 不会退化为 hard dice"""
+    from src.training.trainer import calculate_dice
+
+    pred = torch.tensor([[[[0.2, -0.2], [2.0, -2.0]]]])
+    target = torch.tensor([[[[1.0, 0.0], [1.0, 0.0]]]])
+
+    hard_dice = calculate_dice(pred, target)
+    soft_dice = calculate_dice(pred, target, use_sigmoid=True, use_threshold=False)
+
+    assert hard_dice == pytest.approx(1.0)
+    assert 0.0 < soft_dice < hard_dice
+
+
+def test_combined_loss_accepts_multichannel_pos_weight():
+    """测试多通道分割输入下 pos_weight 可正确广播"""
+    from src.training.trainer import CombinedLoss
+
+    criterion = CombinedLoss(device='cpu')
+    pred = torch.randn(2, 4, 8, 8)
+    target = torch.randint(0, 2, (2, 4, 8, 8)).float()
+
+    loss = criterion(pred, target)
+
+    assert loss.item() > 0
 
 
 def test_trainer_save_checkpoint():

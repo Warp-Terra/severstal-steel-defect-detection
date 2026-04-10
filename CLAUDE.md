@@ -89,6 +89,33 @@ python3 notebooks/01_eda_simple.py
 python3 notebooks/02_split_data.py
 ```
 
+### 生成 Kaggle 提交文件
+
+```bash
+# 基础提交（无 TTA，阈值 0.5）
+python3 notebooks/03_generate_submission.py \
+    --checkpoint outputs/baseline_unet/checkpoints/best_model.pth \
+    --test-dir test_images \
+    --output submissions/submission_v1.csv \
+    --device cuda
+
+# 带 TTA（水平翻转，通常能提升 0.01-0.02 Dice）
+python3 notebooks/03_generate_submission.py \
+    --checkpoint outputs/baseline_unet/checkpoints/best_model.pth \
+    --test-dir test_images \
+    --output submissions/submission_v2_tta.csv \
+    --device cuda \
+    --tta
+
+# 调整阈值（如 0.4，对 Class 2 小目标更友好）
+python3 notebooks/03_generate_submission.py \
+    --checkpoint outputs/baseline_unet/checkpoints/best_model.pth \
+    --test-dir test_images \
+    --output submissions/submission_v3_th04.csv \
+    --device cuda \
+    --threshold 0.4
+```
+
 ### 代码质量
 
 ```bash
@@ -123,8 +150,10 @@ flake8 src/ tests/
 ├── data/
 │   └── splits/               # train_split.csv, val_split.csv
 └── notebooks/
-    ├── 01_eda_simple.py      # 数据集分析
-    └── 02_split_data.py      # 训练/验证集划分（分层抽样）
+    ├── 01_eda_simple.py           # 数据集分析
+    ├── 02_split_data.py           # 训练/验证集划分（分层抽样）
+    ├── 03_generate_submission.py  # 生成 Kaggle 提交文件（支持 TTA）
+    └── verify_rle_fix.py          # RLE 解码修复验证
 ```
 
 ### 核心组件

@@ -1,0 +1,31 @@
+代码地图分析报告
+生成时间: 2026-04-08
+状态: 首次生成（未找到之前的代码地图）
+
+## 扫描文件
+- Python 源码: 17
+- 配置文件: 1
+- 关键目录: src/, notebooks/, tests/, configs/
+
+## 检测到的架构
+- 类型: 深度学习训练流水线（语义分割）
+- 框架: PyTorch + segmentation-models-pytorch
+- 目标硬件: Jetson AGX Orin (ARM64)
+- 开发环境: WSL (x86_64 CPU)
+
+## 映射的关键组件
+1. 数据管道: RLE 编解码、数据集加载、数据增强
+2. 模型: UNet/UNet++，使用 EfficientNet/MobileNet 骨干网
+3. 训练: AMP、梯度累积、组合损失 (Dice + BCE)
+4. 导出: ONNX、TensorRT 用于部署
+
+## 生成的代码地图
+- docs/CODEMAPS/architecture.md - 系统概览和入口点
+- docs/CODEMAPS/training.md - 训练循环和配置
+- docs/CODEMAPS/data.md - 数据管道和预处理
+- docs/CODEMAPS/dependencies.md - 包依赖和文件格式
+
+## 备注
+- 这是该项目的首次代码地图生成
+- 没有可用于比较的差异
+- 所有代码地图都是最新的

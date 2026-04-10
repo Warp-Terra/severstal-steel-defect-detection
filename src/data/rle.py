@@ -37,7 +37,9 @@ def rle_decode(mask_rle: str, shape: Tuple[int, int] = (256, 1600)) -> np.ndarra
     for lo, hi in zip(starts, ends):
         img[lo:hi] = 1
 
-    return img.reshape(shape)
+    # Severstal 数据集使用列优先 RLE 编码
+    # 需要 reshape 为 (width, height) 然后转置为 (height, width)
+    return img.reshape(shape[1], shape[0]).T
 
 
 def rle_encode(mask: np.ndarray) -> str:
@@ -45,7 +47,7 @@ def rle_encode(mask: np.ndarray) -> str:
     将二进制掩码编码为RLE字符串
 
     Args:
-        mask: 二进制掩码数组
+        mask: 二进制掩码数组，形状为 (height, width)
 
     Returns:
         RLE编码字符串
@@ -55,7 +57,9 @@ def rle_encode(mask: np.ndarray) -> str:
         >>> rle_encode(mask)
         '3 2 5 1 8 1'
     """
-    pixels = mask.flatten()
+    # Severstal 数据集使用列优先 RLE 编码
+    # 编码时需要先转置，然后按列优先展平
+    pixels = mask.T.flatten()
     pixels = np.concatenate([[0], pixels, [0]])
     runs = np.where(pixels[1:] != pixels[:-1])[0] + 1
     runs[1::2] -= runs[::2]

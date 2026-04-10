@@ -17,15 +17,24 @@ sys.path.insert(0, str(Path(__file__).parent.parent / 'src' / 'data'))
 from rle import rle_decode
 
 
-def stratified_split_by_classes(
+def stratified_split_with_negative_samples(
     df: pd.DataFrame,
+    unannotated_images: set,
     val_ratio: float = 0.2,
+    negative_sample_ratio: float = 0.15,  # 负样本占总样本的比例
     random_state: int = 42
 ) -> Tuple[pd.DataFrame, pd.DataFrame]:
     """
-    按图像中存在的缺陷类别进行分层划分
+    按图像中存在的缺陷类别进行分层划分，并将负样本（无缺陷图像）并入
+
+    Args:
+        df: 有标注的数据框
+        unannotated_images: 无标注图像文件名集合
+        val_ratio: 验证集比例
+        negative_sample_ratio: 负样本占总样本的比例
+        random_state: 随机种子
     """
-    print("执行分层划分...")
+    print("执行分层划分（含负样本）...")
     np.random.seed(random_state)
 
     # 获取每个图像的缺陷类别组合
@@ -45,11 +54,11 @@ def stratified_split_by_classes(
 
     # 统计每种组合的图像数
     combo_counts = image_df['classes'].value_counts()
-    print(f"类别组合分布:")
+    print(f"正样本类别组合分布:")
     for combo, count in combo_counts.items():
         print(f"  {combo}: {count} 图像")
 
-    # 分层划分
+    # 分层划分正样本
     train_images = []
     val_images = []
 
@@ -69,18 +78,66 @@ def stratified_split_by_classes(
             val_images.extend([combo_images[i] for i in val_idx])
             train_images.extend([combo_images[i] for i in train_idx])
 
-    # 根据图像ID划分DataFrame
-    train_df = df[df['ImageId'].isin(train_images)].copy()
-    val_df = df[df['ImageId'].isin(val_images)].copy()
+    # 计算需要的负样本数量
+    total_positive = len(train_images) + len(val_images)
+    num_negative = int(total_positive * negative_sample_ratio / (1 - negative_sample_ratio))
+    num_negative = min(num_negative, len(unannotated_images))
+
+    print(f"\n负样本采样:")
+    print(f"  可用无标注图像: {len(unannotated_images)}")
+    print(f"  计划采样负样本: {num_negative} (占比 {negative_sample_ratio*100:.1f}%)")
+
+    # 随机采样负样本
+    negative_list = sorted(list(unannotated_images))
+    np.random.shuffle(negative_list)
+    selected_negative = negative_list[:num_negative]
+
+    # 划分负样本到训练/验证集（保持相同的 val_ratio）
+    n_negative_val = max(1, int(len(selected_negative) * val_ratio))
+    negative_val = selected_negative[:n_negative_val]
+    negative_train = selected_negative[n_negative_val:]
+
+    train_images.extend(negative_train)
+    val_images.extend(negative_val)
+
+    print(f"  训练集负样本: {len(negative_train)}")
+    print(f"  验证集负样本: {len(negative_val)}")
+
+    # 根据图像ID划分DataFrame（正样本）
+    train_df_positive = df[df['ImageId'].isin(train_images)].copy()
+    val_df_positive = df[df['ImageId'].isin(val_images)].copy()
+
+    # 为负样本创建DataFrame（全空标注，需要4行，每类一行）
+    negative_train_rows = []
+    for img_id in negative_train:
+        for class_id in range(1, 5):
+            negative_train_rows.append({'ImageId': img_id, 'ClassId': class_id, 'EncodedPixels': np.nan})
+    negative_train_df = pd.DataFrame(negative_train_rows)
+
+    negative_val_rows = []
+    for img_id in negative_val:
+        for class_id in range(1, 5):
+            negative_val_rows.append({'ImageId': img_id, 'ClassId': class_id, 'EncodedPixels': np.nan})
+    negative_val_df = pd.DataFrame(negative_val_rows)
+
+    # 合并正样本和负样本
+    train_df = pd.concat([train_df_positive, negative_train_df], ignore_index=True)
+    val_df = pd.concat([val_df_positive, negative_val_df], ignore_index=True)
 
     return train_df, val_df
 
 
 def analyze_split(train_df: pd.DataFrame, val_df: pd.DataFrame):
-    """分析划分结果"""
+    """分析划分结果（含负样本统计）"""
     print("\n" + "=" * 60)
     print("划分结果分析")
     print("=" * 60)
+
+    # 区分正样本和负样本
+    train_positive = train_df[train_df['EncodedPixels'].notna()]
+    train_negative = train_df[train_df['EncodedPixels'].isna()]
+    val_positive = val_df[val_df['EncodedPixels'].notna()]
+    val_negative = val_df[val_df['EncodedPixels'].isna()]
 
     train_images = train_df['ImageId'].nunique()
     val_images = val_df['ImageId'].nunique()
@@ -88,24 +145,28 @@ def analyze_split(train_df: pd.DataFrame, val_df: pd.DataFrame):
 
     print(f"\n图像数量:")
     print(f"  训练集: {train_images} ({train_images/total*100:.1f}%)")
+    print(f"    - 正样本: {train_positive['ImageId'].nunique()}")
+    print(f"    - 负样本: {train_negative['ImageId'].nunique()}")
     print(f"  验证集: {val_images} ({val_images/total*100:.1f}%)")
+    print(f"    - 正样本: {val_positive['ImageId'].nunique()}")
+    print(f"    - 负样本: {val_negative['ImageId'].nunique()}")
 
     print(f"\n标注样本数量:")
     print(f"  训练集: {len(train_df)} ({len(train_df)/(len(train_df)+len(val_df))*100:.1f}%)")
     print(f"  验证集: {len(val_df)} ({len(val_df)/(len(train_df)+len(val_df))*100:.1f}%)")
 
-    print(f"\n训练集类别分布:")
-    train_dist = train_df['ClassId'].value_counts().sort_index()
+    print(f"\n训练集类别分布（仅正样本）:")
+    train_dist = train_positive['ClassId'].value_counts().sort_index()
     for class_id, count in train_dist.items():
-        total_class = train_df[train_df['ClassId'] == class_id].shape[0] + \
-                     val_df[val_df['ClassId'] == class_id].shape[0]
+        total_class = train_positive[train_positive['ClassId'] == class_id].shape[0] + \
+                     val_positive[val_positive['ClassId'] == class_id].shape[0]
         print(f"  Class {class_id}: {count} / {total_class} ({count/total_class*100:.1f}%)")
 
-    print(f"\n验证集类别分布:")
-    val_dist = val_df['ClassId'].value_counts().sort_index()
+    print(f"\n验证集类别分布（仅正样本）:")
+    val_dist = val_positive['ClassId'].value_counts().sort_index()
     for class_id, count in val_dist.items():
-        total_class = train_df[train_df['ClassId'] == class_id].shape[0] + \
-                     val_df[val_df['ClassId'] == class_id].shape[0]
+        total_class = train_positive[train_positive['ClassId'] == class_id].shape[0] + \
+                     val_positive[val_positive['ClassId'] == class_id].shape[0]
         print(f"  Class {class_id}: {count} / {total_class} ({count/total_class*100:.1f}%)")
 
 
@@ -114,11 +175,12 @@ def create_split_with_negative_samples(
     train_images_dir: str,
     output_dir: str,
     val_ratio: float = 0.2,
+    negative_sample_ratio: float = 0.15,
     random_state: int = 42
 ):
-    """创建训练/验证划分"""
+    """创建训练/验证划分（包含负样本）"""
     print("=" * 60)
-    print("Phase 1: 数据划分")
+    print("Phase 1: 数据划分（含负样本）")
     print("=" * 60)
 
     os.makedirs(output_dir, exist_ok=True)
@@ -138,13 +200,15 @@ def create_split_with_negative_samples(
     annotated_images = set(df['ImageId'].unique())
     print(f"  ✓ 有标注的图像: {len(annotated_images)}")
 
-    # 无标注的图像（潜在的负样本）
+    # 无标注的图像（负样本）
     unannotated_images = all_image_files - annotated_images
     print(f"  ✓ 无标注图像: {len(unannotated_images)}")
 
-    # 3. 对有标注的数据进行分层划分
+    # 3. 进行分层划分（包含负样本）
     print("\n[3/4] 执行分层划分...")
-    train_df, val_df = stratified_split_by_classes(df, val_ratio, random_state)
+    train_df, val_df = stratified_split_with_negative_samples(
+        df, unannotated_images, val_ratio, negative_sample_ratio, random_state
+    )
 
     # 4. 分析划分结果
     print("\n[4/4] 分析划分结果...")
@@ -160,13 +224,19 @@ def create_split_with_negative_samples(
     print(f"\n  ✓ 训练集保存: {train_path}")
     print(f"  ✓ 验证集保存: {val_path}")
 
-    # 6. 保存无标注图像列表（潜在负样本）
-    if unannotated_images:
-        unannotated_path = f"{output_dir}/unannotated_images.txt"
+    train_positive = train_df[train_df['EncodedPixels'].notna()]
+    train_negative = train_df[train_df['EncodedPixels'].isna()]
+    val_positive = val_df[val_df['EncodedPixels'].notna()]
+    val_negative = val_df[val_df['EncodedPixels'].isna()]
+
+    # 6. 保存剩余的无标注图像列表（未被采样的负样本）
+    remaining_unannotated = unannotated_images - set(train_negative['ImageId'].unique()) - set(val_negative['ImageId'].unique())
+    if remaining_unannotated:
+        unannotated_path = f"{output_dir}/unannotated_images_remaining.txt"
         with open(unannotated_path, 'w') as f:
-            for img in sorted(unannotated_images):
+            for img in sorted(remaining_unannotated):
                 f.write(f"{img}\n")
-        print(f"  ✓ 无标注图像列表: {unannotated_path}")
+        print(f"  ✓ 剩余无标注图像列表: {unannotated_path} ({len(remaining_unannotated)} 张)")
 
     # 7. 创建划分统计
     stats = {
@@ -176,6 +246,16 @@ def create_split_with_negative_samples(
             val_df['ImageId'].nunique(),
             train_df['ImageId'].nunique() + val_df['ImageId'].nunique()
         ],
+        'num_positive_images': [
+            train_positive['ImageId'].nunique(),
+            val_positive['ImageId'].nunique(),
+            train_positive['ImageId'].nunique() + val_positive['ImageId'].nunique()
+        ],
+        'num_negative_images': [
+            train_negative['ImageId'].nunique(),
+            val_negative['ImageId'].nunique(),
+            train_negative['ImageId'].nunique() + val_negative['ImageId'].nunique()
+        ],
         'num_annotations': [
             len(train_df),
             len(val_df),
@@ -184,9 +264,9 @@ def create_split_with_negative_samples(
     }
     for class_id in range(1, 5):
         stats[f'class_{class_id}'] = [
-            len(train_df[train_df['ClassId'] == class_id]),
-            len(val_df[val_df['ClassId'] == class_id]),
-            len(train_df[train_df['ClassId'] == class_id]) + len(val_df[val_df['ClassId'] == class_id])
+            len(train_positive[train_positive['ClassId'] == class_id]),
+            len(val_positive[val_positive['ClassId'] == class_id]),
+            len(train_positive[train_positive['ClassId'] == class_id]) + len(val_positive[val_positive['ClassId'] == class_id])
         ]
 
     stats_df = pd.DataFrame(stats)
