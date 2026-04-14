@@ -1027,4 +1027,302 @@ MIN_SIZES = {
 
 ---
 
+## Phase 5: 代码修复与 UNet++ 训练
+
+### 2026-04-13 - 关键 Bug 修复
+
+#### 行动 5.1: Codex 代码审查与修复
+**执行**: 运行 Codex 审查，发现并修复多个关键问题
+
+**发现的问题**:
+
+| 问题 | 严重程度 | 位置 | 影响 |
+|------|----------|------|------|
+| 梯度累积整除崩溃 | 🔴 高 | `trainer_unetpp.py:157` | 最后一个 batch 不更新梯度 |
+| Boundary Loss 广播错误 | 🔴 高 | `losses.py:105-115` | Dice 项未正确应用边界权重 |
+| 静默回退到 BCE | 🟡 中 | `losses.py:206-216` | 不支持的 loss 类型静默使用 BCE |
+| 早停状态丢失 | 🟡 中 | `trainer_unetpp.py:248` | resume 后 patience_counter 重置 |
+| 缺少 encoder 接口 | 🟢 低 | `unet.py`, `unetpp.py` | 单测无法访问 model.encoder |
+
+**修复详情**:
+
+**1. 梯度累积修复**:
+```python
+# 修复前：最后一个 batch 不执行 step()
+if (batch_idx + 1) % self.grad_accumulation == 0:
+    self.optimizer.step()
+
+# 修复后：确保最后一个 batch 也执行 step()
+should_step = (
+    (batch_idx + 1) % self.grad_accumulation == 0 or
+    (batch_idx + 1) == len(train_loader)
+)
+if should_step:
+    self.optimizer.step()
+```
+
+**2. Boundary Weighted Loss 修复**:
+```python
+# 修复前：Dice 项不接受 weight 参数，实际无边界加权
+dice_loss = self.dice(pred, target)  # 忽略了 weight
+
+# 修复后：Dice Loss 支持逐像素权重
+class DiceLoss(nn.Module):
+    def forward(self, pred, target, weight=None):
+        if weight is not None:
+            intersection = (weight * pred * target).sum()
+            union = (weight * pred).sum() + (weight * target).sum()
+        ...
+```
+
+**3. 静默回退禁止**:
+```python
+# 修复前：不支持的 loss 静默使用 BCE
+else:
+    return F.binary_cross_entropy_with_logits(...)  # 静默错误！
+
+# 修复后：显式报错
+else:
+    raise TypeError(
+        f"BoundaryWeightedLoss does not support: {type(self.base_loss).__name__}"
+    )
+```
+
+**4. 早停状态保存**:
+```python
+# save_checkpoint 添加
+'patience_counter': self.patience_counter,
+
+# load_checkpoint 恢复
+self.patience_counter = checkpoint.get('patience_counter', 0)
+```
+
+**新增回归测试**:
+- `tests/test_losses.py`: 验证边界加权逻辑和错误处理
+- `tests/test_trainer_unetpp.py`: 验证梯度累积整除和 checkpoint 恢复
+
+**验证结果**:
+```bash
+pytest tests/test_losses.py tests/test_trainer_unetpp.py -v
+# 20 passed in 14.29s
+```
+
+**状态**: ✅ 完成，所有测试通过
+
+---
+
+#### 行动 5.2: 项目结构清理
+**执行**: 删除 Jetson/Orin 部署相关的不必要文件
+
+**删除的文件/文件夹**:
+- `DEPLOY_ORIN.md` - Orin 部署专用文档
+- `UPLOAD_CHECKLIST.md` - 上传检查清单
+- `START_TRAINING.md` - 启动指南
+- `steel-defect-orin-package.tar.gz` - 部署包 (~14MB)
+- `docker/` - 空的 Docker 配置
+- `trt_engines/` - TensorRT 引擎目录
+- `onnx_models/` - ONNX 模型目录
+- `src/deploy/` - 空的部署代码目录
+- `src/inference/` - 空的推理代码目录
+
+**移动的文件**:
+- `SETUP.md` → `docs/SETUP.md`
+- `DEVELOPMENT_LOG.md` → `docs/DEVELOPMENT_LOG.md`
+- `STATUS.md` → `docs/STATUS.md`
+- `plan.md` → `docs/plan.md`
+
+**更新 .gitignore**:
+```
+.claude/
+.reports/
+```
+
+**当前项目结构**:
+```
+├── src/
+│   ├── data/          # 数据加载
+│   ├── models/        # UNet/UNet++
+│   └── training/      # 训练和损失函数
+├── configs/           # 训练配置
+├── tests/             # 单元测试
+├── notebooks/         # 数据处理脚本
+├── docs/              # 文档（已整理）
+└── submission/        # Kaggle提交
+```
+
+**状态**: ✅ 完成，结构更清晰
+
+---
+
+#### 行动 5.3: UNet++ B4 训练启动
+**执行**: 在 Jetson AGX Orin 上启动 UNet++ 训练
+
+**训练配置** (`configs/train_unetpp_b4.json`):
+- 模型: UNet++ + EfficientNet-B4
+- Loss: Dice + BCE (pos_weight), 未启用边界加权
+- Batch size: 2, Grad accumulation: 8
+- Learning rate: 0.0002, Weight decay: 0.01
+- AMP: true, 早停 patience: 10
+
+**启动命令**:
+```bash
+python3 -m src.training.train_unetpp \
+    --config configs/train_unetpp_b4.json \
+    --device cuda
+```
+
+**状态**: ✅ 训练已启动
+
+---
+
+#### 行动 5.4: 优化器参数调整
+**执行**: 调整 weight_decay 与基线对齐
+
+**变更**:
+- `weight_decay`: 0.0001 → 0.01
+
+**理由**:
+- B4 参数量是 B0 的 3 倍（1900万 vs 625万），更容易过拟合
+- 应该加强正则化而非削弱
+
+**状态**: ✅ 已更新配置
+
+---
+
+#### 行动 5.5: UNet++ B4 训练完成
+**日期**: 2026-04-14
+
+**训练结果**:
+
+| 指标 | 数值 | 说明 |
+|------|------|------|
+| 总训练 Epoch | 38 / 50 | 早停触发 (patience=10) |
+| 最佳验证 Dice | **0.7675** | 在约 Epoch 28 达到 |
+| 最终 Epoch 验证 Hard Dice | 0.7606 | Epoch 38 |
+| 最终 Epoch 验证 Loss | 0.4490 | - |
+| 训练速度 | ~2.66 it/s | 约 19分37秒/epoch |
+| 显存占用 | ~16GB / 29.86GB | Jetson AGX Orin 32GB |
+
+**各类别 Hard Dice (Epoch 38)**:
+| 类别 | Hard Dice | 表现 |
+|------|-----------|------|
+| Class 1 | 0.5954 | 小目标，中等 |
+| Class 2 | 0.6178 | 最稀疏，意外较好 |
+| Class 3 | 0.7609 | 大面积，稳定 |
+| Class 4 | 0.7867 | 大面积，最佳 |
+
+**关键观察**:
+1. **验证 Dice 未超过 B0**: B0 验证 Dice 0.7804，B4 只有 0.7675
+   - 但 B0 的 0.7804 存在严重校准问题，B4 的 Class 1/2 (0.60+) 明显更好
+2. **Class 2 表现意外较好**: 0.6178，说明 UNet++ 密集跳跃连接帮助了小目标检测
+3. **校准是否改善尚不确定**: 必须通过 Kaggle 提交验证
+
+**与基线对比**:
+
+| 对比项 | UNet B0 | UNet++ B4 | 分析 |
+|--------|---------|-----------|------|
+| 本地验证 Dice | 0.7804 | 0.7675 | B4 略低 |
+| 最优 Kaggle 阈值 | 0.999 | 待测试 | 关键指标 |
+| Class 1/2 Dice | ~0.0 (假高分作弊) | 0.60+ | B4 真正学到了小目标 |
+| 训练时间/epoch | ~15分钟 | ~20分钟 | B4 慢 33% |
+| 参数量 | 625万 | 1900万 | B4 大 3倍 |
+
+**状态**: ✅ 训练完成，等待 Kaggle 提交验证
+
+---
+
+#### 行动 5.6: 创建 UNet++ B4 Kaggle Notebook
+**日期**: 2026-04-14
+
+**执行**: 创建 `submission/kaggle_inference_unetpp_b4.ipynb`
+
+**改进点** (相比 baseline notebook):
+1. **模型构建**: 支持从 `.pth` checkpoint 的 `config` 字段自动读取 `model_name` 和 `encoder_name`
+2. **新增 `UNetPlusPlus` 类**: 使用 `smp.UnetPlusPlus` 构建 B4 架构
+3. **默认阈值更合理**: 从 `0.999` 改为 `0.7`，因为 B4 预期校准更好
+4. **Batch size 保守化**: Kaggle GPU 上设为 4（B4 模型更大，避免 OOM）
+5. **保留 TTA 和小区域过滤**: 与 baseline 相同的后处理逻辑
+
+**关键代码**:
+```python
+def build_legacy_model(model_name='unetplusplus', encoder_name='efficientnet-b4'):
+    if model_name in ('unetplusplus', 'unet++'):
+        return UNetPlusPlus(encoder_name=encoder_name, ...)
+    return UNet(encoder_name=encoder_name, ...)
+
+# 加载时自动识别配置
+checkpoint = torch.load(model_path, map_location=device, weights_only=False)
+config = checkpoint.get('config', {}).get('model', {})
+model_name = config.get('name', 'unet')
+encoder_name = config.get('encoder', 'efficientnet-b0')
+model = build_legacy_model(model_name=model_name, encoder_name=encoder_name)
+```
+
+**状态**: ✅ Notebook 已创建
+
+---
+
+### 当前进展总结
+
+| 阶段 | 状态 | 关键成果 |
+|------|------|----------|
+| Phase 1: 数据探索 | ✅ 完成 | EDA、数据划分、类别不平衡分析 |
+| Phase 2: 基线训练 | ✅ 完成 | UNet B0 达到 Kaggle Private 0.851 |
+| Phase 3: 基线优化 | ✅ 完成 | TTA + 阈值调优 + 小区域过滤 |
+| Phase 4: UNet++ 训练 | ✅ 完成 | B4 验证 Dice 0.7675，等待 Kaggle 验证 |
+| Phase 5: 集成优化 | ⏳ 规划中 | B0 + B4 集成，目标 0.90 |
+
+#### 行动 5.7: TorchScript 导出完成
+**日期**: 2026-04-14
+
+**执行**: 运行 `src/training/export_torchscript.py` 将最佳模型导出为 Kaggle 兼容格式
+
+**输出**:
+- `outputs/unetpp_b4/checkpoints/best_model_scripted.pt` (TorchScript 格式)
+- 无需 `segmentation-models-pytorch` 依赖即可在 Kaggle 加载
+
+**验证**:
+- 导出后运行 `src/training/validate_torchscript.py` 确认输出形状正确
+- Notebook 中通过 `torch.jit.load()` 成功加载
+
+**状态**: ✅ TorchScript 导出和验证通过
+
+---
+
+#### 行动 5.8: Kaggle Notebook 运行成功
+**日期**: 2026-04-14
+
+**执行**: 将 `best_model_scripted.pt` 上传到 Kaggle Dataset，并运行 `submission/kaggle_inference_unetpp_b4.ipynb`
+
+**结果**:
+- Notebook 在 Kaggle 环境中正常运行
+- 模型加载、推理、RLE 编码、提交生成均成功
+- 当前使用默认阈值 `0.7` + `min_size=30/50`
+
+**状态**: ✅ Notebook 运行成功，等待 Leaderboard 出分
+
+---
+
+### 当前进展总结
+
+| 阶段 | 状态 | 关键成果 |
+|------|------|----------|
+| Phase 1: 数据探索 | ✅ 完成 | EDA、数据划分、类别不平衡分析 |
+| Phase 2: 基线训练 | ✅ 完成 | UNet B0 达到 Kaggle Private 0.851 |
+| Phase 3: 基线优化 | ✅ 完成 | TTA + 阈值调优 + 小区域过滤 |
+| Phase 4: UNet++ 训练 | ✅ 完成 | B4 训练完成，Notebook 运行中，等待出分 |
+| Phase 5: 集成优化 | ⏳ 规划中 | B0 + B4 集成，目标 0.90 |
+
+### 待办事项
+
+- [x] UNet++ B4 训练完成
+- [x] TorchScript 导出完成
+- [x] 创建 B4 专用 Kaggle Notebook
+- [x] Notebook 在 Kaggle 正常运行
+- [ ] 等待 Kaggle Leaderboard 出分
+- [ ] 与 B0 (0.851) 对比，决定是否进入 Phase 5
+- [ ] B0 + B4 模型集成实验
+
+---
+
 ---

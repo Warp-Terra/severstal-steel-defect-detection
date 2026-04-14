@@ -114,3 +114,9 @@ site/
 config.local.json
 *.local.yaml
 *.local.yml
+
+# Claude Code local config
+.claude/
+
+# Reports cache
+.reports/

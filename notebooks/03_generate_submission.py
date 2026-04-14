@@ -20,18 +20,19 @@ from data.transforms import get_validation_transforms
 from models.model_factory import create_model
 
 
-def load_model(checkpoint_path: str, device: str = 'cuda'):
+def load_model(checkpoint_path: str, device: str = 'cuda', model_name: str = 'unet', encoder: str = 'efficientnet-b0'):
     """加载训练好的模型"""
     print(f"加载模型: {checkpoint_path}")
 
-    checkpoint = torch.load(checkpoint_path, map_location=device)
+    checkpoint = torch.load(checkpoint_path, map_location=device, weights_only=False)
 
-    # 从 checkpoint 中恢复模型配置
-    # 注意：这里假设使用的是基线配置
+    # 从 checkpoint 中恢复模型配置，如果可用
+    checkpoint_config = checkpoint.get('config', {})
     model_config = {
-        'model_name': 'unet',
-        'encoder': 'efficientnet-b0',
-        'num_classes': 4,
+        'name': checkpoint_config.get('model', {}).get('name', model_name),
+        'encoder': checkpoint_config.get('model', {}).get('encoder', encoder),
+        'num_classes': checkpoint_config.get('model', {}).get('classes', 4),
+        'in_channels': checkpoint_config.get('model', {}).get('in_channels', 3),
         'encoder_weights': None,  # 加载 checkpoint 时不需要预训练权重
         'activation': None,
     }
@@ -41,7 +42,8 @@ def load_model(checkpoint_path: str, device: str = 'cuda'):
     model = model.to(device)
     model.eval()
 
-    print(f"模型加载成功 | Epoch: {checkpoint.get('epoch', 'N/A')} | Best Dice: {checkpoint.get('best_dice', 'N/A'):.4f}")
+    print(f"模型加载成功 | 类型: {model_config['name']} | 编码器: {model_config['encoder']} | "
+          f"Epoch: {checkpoint.get('epoch', 'N/A')} | Best Dice: {checkpoint.get('best_dice', 'N/A'):.4f}")
     return model
 
 
@@ -103,7 +105,9 @@ def generate_submission(
     output_path: str,
     device: str = 'cuda',
     tta: bool = False,
-    threshold: float = 0.5
+    threshold: float = 0.5,
+    model_name: str = 'unet',
+    encoder: str = 'efficientnet-b0',
 ):
     """
     生成 Kaggle 提交文件
@@ -117,7 +121,7 @@ def generate_submission(
         threshold: 二值化阈值
     """
     # 加载模型
-    model = load_model(checkpoint_path, device)
+    model = load_model(checkpoint_path, device, model_name, encoder)
 
     # 加载变换
     transform = get_validation_transforms()
@@ -199,6 +203,10 @@ def main():
                         help='Enable Test Time Augmentation (horizontal flip)')
     parser.add_argument('--threshold', type=float, default=0.5,
                         help='Threshold for binary mask (0.0-1.0)')
+    parser.add_argument('--model-name', type=str, default='unet',
+                        help='Model name (unet or unetplusplus)')
+    parser.add_argument('--encoder', type=str, default='efficientnet-b0',
+                        help='Encoder name (e.g., efficientnet-b0, efficientnet-b4)')
 
     args = parser.parse_args()
 
@@ -218,7 +226,9 @@ def main():
         output_path=args.output,
         device=args.device,
         tta=args.tta,
-        threshold=args.threshold
+        threshold=args.threshold,
+        model_name=args.model_name,
+        encoder=args.encoder,
     )
 
 

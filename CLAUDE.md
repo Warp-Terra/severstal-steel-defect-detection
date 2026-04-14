@@ -12,19 +12,29 @@ Severstal 钢铁缺陷检测项目 - 用于检测钢铁表面4种缺陷的语义
 - **目标硬件**: Jetson AGX Orin 32GB（ARM64 + GPU）
 - **开发环境**: WSL（x86_64 CPU）
 
+## 相关文档
+
+| 文档 | 位置 | 内容 |
+|------|------|------|
+| 环境配置 | `docs/SETUP.md` | WSL + Jetson 双环境配置指南 |
+| 开发日志 | `docs/DEVELOPMENT_LOG.md` | 详细开发记录和实验 |
+| 项目状态 | `docs/STATUS.md` | 当前进度和待办事项 |
+| 架构说明 | `docs/CODEMAPS/` | 代码架构和依赖说明 |
+
 ## 双环境配置
 
 | 环境 | 用途 | 架构 | PyTorch |
 |------|------|------|---------|
 | **WSL** | 代码开发、数据处理、单元测试 | x86_64 | CPU版本 |
-| **Jetson AGX Orin** | 模型训练、推理、TensorRT部署 | ARM64 (aarch64) | Jetson专用CUDA版本 |
+| **Jetson AGX Orin** | 模型训练、推理 | ARM64 (aarch64) | Jetson专用CUDA版本 |
 
 ### 环境配置命令
 
 **WSL（开发环境）**:
 ```bash
-chmod +x setup_wsl.sh
-./setup_wsl.sh
+# 参见 docs/SETUP.md 获取完整配置指南
+pip install torch torchvision --index-url https://download.pytorch.org/whl/cpu
+pip install -r requirements-dev.txt
 ```
 
 **Jetson（训练环境）**:
@@ -51,6 +61,9 @@ pytest tests/ -v
 # 运行特定测试文件
 pytest tests/test_unet.py -v
 pytest tests/test_trainer.py -v
+pytest tests/test_losses.py -v
+pytest tests/test_trainer_unetpp.py -v
+pytest tests/test_export_torchscript.py -v
 
 # 快速训练测试（WSL，使用mock数据）
 python3 tests/quick_train_test.py
@@ -58,6 +71,7 @@ python3 tests/quick_train_test.py
 
 ### 训练
 
+**基础 UNet 训练：**
 ```bash
 # 在Jetson上使用CUDA训练
 python3 -m src.training.train \
@@ -69,8 +83,24 @@ python3 -m src.training.train \
     --config configs/train_baseline.json \
     --device cuda \
     --resume outputs/baseline_unet/checkpoints/checkpoint_epoch_10.pth
+```
 
-# 后台训练并记录日志
+**UNet++ B4 训练：**
+```bash
+# 使用 UNet++ B4 + Focal Loss + 边界加权
+python3 -m src.training.train_unetpp \
+    --config configs/train_unetpp_b4.json \
+    --device cuda
+
+# 从检查点恢复
+python3 -m src.training.train_unetpp \
+    --config configs/train_unetpp_b4.json \
+    --device cuda \
+    --resume outputs/unetpp_b4/checkpoints/checkpoint_epoch_10.pth
+```
+
+**后台训练：**
+```bash
 nohup python3 -m src.training.train \
     --config configs/train_baseline.json \
     --device cuda \
@@ -96,14 +126,14 @@ python3 notebooks/02_split_data.py
 python3 notebooks/03_generate_submission.py \
     --checkpoint outputs/baseline_unet/checkpoints/best_model.pth \
     --test-dir test_images \
-    --output submissions/submission_v1.csv \
+    --output submission/submission_v1.csv \
     --device cuda
 
 # 带 TTA（水平翻转，通常能提升 0.01-0.02 Dice）
 python3 notebooks/03_generate_submission.py \
     --checkpoint outputs/baseline_unet/checkpoints/best_model.pth \
     --test-dir test_images \
-    --output submissions/submission_v2_tta.csv \
+    --output submission/submission_v2_tta.csv \
     --device cuda \
     --tta
 
@@ -111,9 +141,22 @@ python3 notebooks/03_generate_submission.py \
 python3 notebooks/03_generate_submission.py \
     --checkpoint outputs/baseline_unet/checkpoints/best_model.pth \
     --test-dir test_images \
-    --output submissions/submission_v3_th04.csv \
+    --output submission/submission_v3_th04.csv \
     --device cuda \
     --threshold 0.4
+```
+
+### TorchScript 导出（Kaggle 提交）
+
+```bash
+# 导出 UNet++ B4 为 TorchScript 格式（Kaggle 无需 smp 依赖）
+python3 src/training/export_torchscript.py \
+    --checkpoint outputs/unetpp_b4/checkpoints/best_model.pth \
+    --output outputs/unetpp_b4/checkpoints/best_model_scripted.pt
+
+# 验证导出的模型
+python3 src/training/validate_torchscript.py \
+    --scripted outputs/unetpp_b4/checkpoints/best_model_scripted.pt
 ```
 
 ### 代码质量
@@ -137,23 +180,42 @@ flake8 src/ tests/
 │   │   ├── transforms.py     # Albumentations数据增强管道
 │   │   └── rle.py            # RLE编解码工具
 │   ├── models/
-│   │   ├── unet.py           # UNet/UNet++包装器（基于SMP）
+│   │   ├── unet.py           # UNet包装器（基于SMP）
+│   │   ├── unetpp.py         # UNet++包装器
 │   │   └── model_factory.py  # 通过配置创建模型
 │   └── training/
-│       ├── trainer.py        # Trainer类，支持AMP和梯度累积
-│       └── train.py          # 训练脚本入口
+│       ├── trainer.py              # Trainer类，支持AMP和梯度累积
+│       ├── trainer_unetpp.py       # UNet++专用Trainer
+│       ├── train.py                # UNet训练脚本入口
+│       ├── train_unetpp.py         # UNet++训练脚本入口
+│       ├── losses.py               # 损失函数（Dice, Focal, BoundaryWeighted）
+│       ├── export_torchscript.py   # TorchScript导出脚本
+│       └── validate_torchscript.py # TorchScript验证脚本
 ├── configs/
-│   └── train_baseline.json   # 模型和训练超参数配置
+│   ├── train_baseline.json   # UNet训练配置
+│   └── train_unetpp_b4.json  # UNet++ B4训练配置
 ├── tests/
 │   ├── test_unet.py          # 模型单元测试
-│   └── test_trainer.py       # 训练循环测试（使用MockDataset）
+│   ├── test_trainer.py       # 训练循环测试
+│   ├── test_losses.py        # 损失函数测试
+│   ├── test_trainer_unetpp.py # UNet++ Trainer测试
+│   └── quick_train_test.py   # 快速集成测试
 ├── data/
 │   └── splits/               # train_split.csv, val_split.csv
-└── notebooks/
-    ├── 01_eda_simple.py           # 数据集分析
-    ├── 02_split_data.py           # 训练/验证集划分（分层抽样）
-    ├── 03_generate_submission.py  # 生成 Kaggle 提交文件（支持 TTA）
-    └── verify_rle_fix.py          # RLE 解码修复验证
+├── notebooks/
+│   ├── 01_eda_simple.py                # 数据集分析
+│   ├── 02_split_data.py                # 训练/验证集划分
+│   ├── 03_generate_submission.py       # 生成Kaggle提交（支持TTA）
+│   └── verify_rle_fix.py               # RLE解码验证
+├── submission/
+│   ├── kaggle_inference_baseline.ipynb    # UNet B0 Kaggle Notebook
+│   └── kaggle_inference_unetpp_b4.ipynb   # UNet++ B4 Kaggle Notebook
+├── docs/
+│   ├── SETUP.md                   # 环境配置（WSL + Jetson）
+│   ├── DEVELOPMENT_LOG.md         # 开发日志
+│   ├── STATUS.md                  # 项目状态
+│   ├── plan.md                    # 原始计划
+│   └── CODEMAPS/                  # 架构文档
 ```
 
 ### 核心组件
@@ -165,17 +227,24 @@ flake8 src/ tests/
 
 **模型** (`src/models/`):
 - UNet/UNet++包装器，基于`segmentation-models-pytorch`
-- 推荐编码器：`efficientnet-b0`（625万参数，Jetson优化）
+- 推荐编码器：`efficientnet-b0`（轻量）或 `efficientnet-b4`（高精度）
 - 模型工厂通过JSON配置创建模型
 
 **训练** (`src/training/`):
-- `Trainer`类支持：
+- `Trainer`/`TrainerUNetPP`类支持：
   - 混合精度（AMP）训练，适用于Jetson
-  - 梯度累积（默认：4步）
-  - 组合损失：0.5 * Dice + 0.5 * BCE
+  - 梯度累积（默认：4-8步）
+  - 多种损失：Dice, Focal, Focal+Dice, BoundaryWeighted
   - 早停（耐心值：10个epoch）
   - 每类Dice指标
 - 检查点保存最佳模型和训练历史
+- `export_torchscript.py`: 导出 TorchScript 格式供 Kaggle 无依赖推理
+
+**损失函数** (`src/training/losses.py`):
+- `DiceLoss`: Dice系数损失
+- `FocalLoss`: 解决类别不平衡
+- `FocalDiceLoss`: Focal + Dice组合，支持逐像素权重
+- `BoundaryWeightedLoss`: 边界加权包装器，提升小目标检测
 
 ### 配置文件格式
 
@@ -229,10 +298,13 @@ rsync -avz --exclude='venv/' --exclude='data/raw/' --exclude='checkpoints/' \
 scp jetson@192.168.1.100:~/steel-defect-detection/outputs/baseline_unet/checkpoints/best_model.pth .
 ```
 
+详见 `docs/SETUP.md` 获取完整的同步脚本和数据准备流程。
+
 ## 测试策略
 
 - **单元测试**: `tests/test_unet.py`测试模型初始化、前向传播、参数冻结
-- **模拟训练**: `tests/test_trainer.py`使用MockDataset（64x64图像）进行快速测试
+- **损失函数测试**: `tests/test_losses.py`验证边界加权和Focal+Dice组合
+- **Trainer测试**: `tests/test_trainer_unetpp.py`测试梯度累积整除问题和断点续训
 - **快速集成**: `tests/quick_train_test.py`在mock数据上运行3个epoch验证管道
 
 在部署到Jetson进行实际训练前，在WSL中频繁运行测试。

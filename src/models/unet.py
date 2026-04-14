@@ -72,6 +72,11 @@ class UNet(nn.Module):
         """
         return self.model(x)
 
+    @property
+    def encoder(self):
+        """Expose the wrapped encoder for compatibility with existing tests/utilities."""
+        return self.model.encoder
+
     def get_info(self) -> Dict[str, Any]:
         """
         获取模型信息
@@ -139,6 +144,11 @@ class UNetPlusPlus(nn.Module):
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
         return self.model(x)
+
+    @property
+    def encoder(self):
+        """Expose the wrapped encoder for compatibility with existing tests/utilities."""
+        return self.model.encoder
 
     def get_info(self) -> Dict[str, Any]:
         total_params = sum(p.numel() for p in self.parameters())
