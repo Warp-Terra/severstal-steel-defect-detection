@@ -146,6 +146,11 @@ python3 notebooks/03_generate_submission.py \
     --threshold 0.4
 ```
 
+> **Kaggle 提交关键发现**:
+> - B0 基线最佳：Private **0.851**（阈值 `[0.999,0.999,0.99,0.99]` + min_size 50/80）
+> - B4 最佳：Private **0.860**（超过 B0，Class 1/2 小目标真实学到）
+> - **B0 与 B4 错误互补**，当前进入集成实验，目标 Private 0.88-0.90
+
 ### TorchScript 导出（Kaggle 提交）
 
 ```bash
@@ -208,8 +213,9 @@ flake8 src/ tests/
 │   ├── 03_generate_submission.py       # 生成Kaggle提交（支持TTA）
 │   └── verify_rle_fix.py               # RLE解码验证
 ├── submission/
-│   ├── kaggle_inference_baseline.ipynb    # UNet B0 Kaggle Notebook
-│   └── kaggle_inference_unetpp_b4.ipynb   # UNet++ B4 Kaggle Notebook
+│   ├── kaggle_inference_baseline.ipynb       # UNet B0 Kaggle Notebook
+│   ├── kaggle_inference_unetpp_b4.ipynb      # UNet++ B4 Kaggle Notebook
+│   └── kaggle_ensemble_b0_b4.ipynb           # B0 + B4 集成 Kaggle Notebook
 ├── docs/
 │   ├── SETUP.md                   # 环境配置（WSL + Jetson）
 │   ├── DEVELOPMENT_LOG.md         # 开发日志
