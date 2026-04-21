@@ -1598,8 +1598,171 @@ B0 在 Class 1/2 上不是"弱信号"，而是几乎为 0 的噪声。当概率�
 - [x] 跑 A0/A1 硬切换实验 ✅
 - [x] 跑 **A2** (C1/C2=B4, C3/C4=0.6*B0+0.4*B4) → **Private 0.863** ✅
 - [x] 跑 **A3/A4** (C3/C4 权重精细搜索) → **A4b 0.86430 当前最佳** ✅
-- [ ] **启动 B4 重训练**，目标单模型 Private > 0.870 🎯
+- [x] 跑 **R1a / R1b** 校准微调实验，确认旧 checkpoint 微调收益有限 ✅
+- [x] 完成 **B4-v2a** 训练代码落地（class-aware sampler + config-driven scheduler）✅
+- [x] 完成 **B4-v2a** 从头重训，判定当前配置结果为负 ✅
+- [ ] 做 `B4-v2a` / 原始 `B4` 的小规模 checkpoint sanity sweep 🎯
+- [x] 完成 **B4-v2b** 配置与启动命令准备 ✅
+- [ ] 启动 **B4-v2b**，核心方向为降低 sampler 强度 🎯
 
 ---
+
+---
+
+#### 行动 5.20: R1 校准微调结论收敛
+**日期**: 2026-04-17
+
+**执行**: 完成 `R1a` 与 `R1b` 微调实验分析
+
+**结论**:
+1. `R1a` 校准过强，best 很早出现，后续没有持续增益
+2. `R1b` 更健康，但也只是接近原始 `B4`，未形成明显突破
+3. 说明继续在旧 `B4` checkpoint 上做小幅 loss / pos_weight 微调，已接近收益上限
+4. 后续主线不再是 `R1c/R1d`，而是切换到 `B4-v2a` 从头重训
+
+**状态**: ✅ R1 阶段完成，方向收敛
+
+---
+
+#### 行动 5.21: B4-v2a 训练代码与启动命令准备完成
+**日期**: 2026-04-17
+
+**执行**: 完成 `B4-v2a` 训练代码落地
+
+**本次实现**:
+1. 在 `SteelDataset` 中增加图像级类别存在信息与采样权重生成接口
+2. 新增 `class-aware sampler`
+3. `train_unetpp.py` 支持从配置启用 sampler
+4. `trainer_unetpp.py` 的 scheduler 改为按配置读取，并使 `T_max` 与 `epochs` 对齐
+5. 新增配置文件 `configs/train_unetpp_b4_v2a.json`
+6. 补充 sampler 与 scheduler 回归测试，测试通过
+
+**B4-v2a 启动命令**:
+```bash
+python3 -m src.training.train_unetpp \
+    --config configs/train_unetpp_b4_v2a.json \
+    --device cuda
+```
+
+**后台启动命令**:
+```bash
+mkdir -p outputs/unetpp_b4_v2a
+nohup python3 -m src.training.train_unetpp \
+    --config configs/train_unetpp_b4_v2a.json \
+    --device cuda \
+    > outputs/unetpp_b4_v2a/train.log 2>&1 &
+```
+
+**日志文件**:
+```text
+outputs/unetpp_b4_v2a/train.log
+```
+
+**状态**: ✅ 代码和命令已就绪，可直接启动训练
+
+---
+
+#### 行动 5.22: 记录 B4-v2a 训练代码 review 结论
+**日期**: 2026-04-17
+
+**执行**: 整理外部 code review 的关键问题，并判断是否影响当前训练
+
+**review 结论**:
+1. 当前这轮 `B4-v2a` 是从头训练，**不需要因为 review 中断**
+2. 最高优先级问题是：`resume` 时 `scheduler` 的 `T_max` 会被旧 checkpoint 覆盖
+3. 该问题影响后续断点续训和“改配置继续训练”的场景，但**不影响当前 from-scratch 训练**
+4. 另一个需要修复的问题是空字符串 `RLE` 会被误判为类别存在；当前 `train_split.csv` / `val_split.csv` 中未发现该数据形态
+5. `warmup_epochs` 配置悬空、`torch.load` 兼容性等问题被记录为训练后修复项
+
+**后续处理策略**:
+```text
+当前 B4-v2a 训练继续跑完
++ 训练结束后优先修复高优先级 review 项
+```
+
+**训练后优先修复清单**:
+1. `resume` 时校验并修正 `scheduler.T_max`
+2. 空字符串 `RLE` 的防御性过滤
+3. `warmup_epochs` 配置与实现对齐
+4. `torch.load(..., weights_only=False)` 的兼容写法
+
+**状态**: ✅ review 结论已记录，不阻塞当前训练
+
+---
+
+#### 行动 5.23: B4-v2a 从头重训完成并判定结果为负
+**日期**: 2026-04-20
+
+**执行**: 完成 `B4-v2a` 从头训练，并复盘关键指标
+
+**关键结果**:
+1. `epoch 30` 触发早停（`patience=15`）
+2. 最佳验证 `Hard Dice = 0.7583`
+3. `epoch 29`：
+   - `Hard Dice = 0.7582`
+   - `Soft Dice (global) = 0.7329`
+   - `Mean Soft Dice = 0.6313`
+4. 原始 `B4 epoch 38`：
+   - `Hard Dice = 0.7606`
+   - `Soft Dice (global) = 0.7411`
+   - `Mean Soft Dice = 0.6537`
+
+**结论**:
+1. `B4-v2a` 没有超过原始 `B4`
+2. 这不是“后面 epoch 还没跑到”的问题，而是当前配置本身没有产生正向增益
+3. 更可能的原因是：`class-aware sampler` 与原始 `pos_weights=[10, 50, 2, 8]` 叠加后出现过补偿
+4. 因此当前配置不再继续复跑
+
+**后续动作**:
+1. 先做一个小规模 checkpoint sanity sweep：
+   - 原始 `B4 epoch 28`
+   - 原始 `B4 epoch 38`
+   - `B4-v2a best_model`
+   - `B4-v2a epoch 29`
+2. 然后进入 `B4-v2b`
+3. `B4-v2b` 第一优先级是降低 sampler 强度，例如：
+   - `class_weights = [1.2, 2.0, 1.0, 1.2]`
+
+**状态**: ✅ B4-v2a 第一版完成，结果为负，主线转向 `B4-v2b`
+
+---
+
+#### 行动 5.24: 完成 B4-v2b 配置和 Orin 更新清单
+**日期**: 2026-04-21
+
+**执行**: 创建 `B4-v2b` 配置文件，并补充训练命令与 Orin 同步清单
+
+**本次完成**:
+1. 新增配置文件 `configs/train_unetpp_b4_v2b.json`
+2. 保持 `B4-v2a` 的模型、loss、lr、scheduler、epochs 不变
+3. 仅将 sampler 从：
+   - `[1.5, 3.0, 1.0, 1.5]`
+   调整为：
+   - `[1.2, 2.0, 1.0, 1.2]`
+4. 在 `docs/B4_V2B_TRAINING_PLAN.md` 中写入启动命令和 Orin 更新清单
+
+**B4-v2b 启动命令**:
+```bash
+python3 -m src.training.train_unetpp \
+    --config configs/train_unetpp_b4_v2b.json \
+    --device cuda
+```
+
+**如果 Orin 已经有 B4-v2a 训练代码，本次最少更新**:
+```text
+configs/train_unetpp_b4_v2b.json
+```
+
+**如果 Orin 还没有同步过 B4-v2a 训练代码，本次最少更新**:
+```text
+src/data/dataset.py
+src/data/sampler.py
+src/data/__init__.py
+src/training/train_unetpp.py
+src/training/trainer_unetpp.py
+configs/train_unetpp_b4_v2b.json
+```
+
+**状态**: ✅ B4-v2b 配置和启动准备完成
 
 ---

@@ -1,6 +1,6 @@
 """
 UNet++ B4 训练入口
-使用 Focal Loss 和边界加权
+支持标准训练、断点续训和微调初始化
 """
 
 import argparse
@@ -17,9 +17,26 @@ sys.path.insert(0, str(project_root))
 
 import pandas as pd
 from src.data.dataset import SteelDataset
+from src.data.sampler import create_class_aware_sampler
 from src.data.transforms import get_training_transforms, get_validation_transforms
 from src.models.unetpp import UNetPlusPlus
 from src.training.trainer_unetpp import TrainerUNetPP
+
+
+def build_arg_parser() -> argparse.ArgumentParser:
+    """创建命令行参数解析器。"""
+    parser = argparse.ArgumentParser(description='Train UNet++ B4 model')
+    parser.add_argument('--config', type=str, default='configs/train_unetpp_b4.json',
+                        help='Path to config file')
+    parser.add_argument('--device', type=str, default='cuda',
+                        help='Device to use (cuda or cpu)')
+
+    checkpoint_group = parser.add_mutually_exclusive_group()
+    checkpoint_group.add_argument('--resume', type=str, default=None,
+                                  help='Path to checkpoint to resume from')
+    checkpoint_group.add_argument('--finetune-from', type=str, default=None,
+                                  help='Path to checkpoint whose model weights initialize a new experiment')
+    return parser
 
 
 def load_config(config_path: str) -> dict:
@@ -52,11 +69,36 @@ def create_dataloaders(config: dict):
         phase='val'
     )
 
+    train_sampler = None
+    sampler_config = data_config.get('sampler')
+    if sampler_config:
+        sampler_type = sampler_config.get('type', 'none').lower()
+        if sampler_type == 'class_aware':
+            train_sampler, sample_weights = create_class_aware_sampler(
+                dataset=train_dataset,
+                class_weights=sampler_config.get('class_weights', [1.0] * train_dataset.NUM_CLASSES),
+                default_weight=sampler_config.get('default_weight', 1.0),
+                mode=sampler_config.get('mode', 'max'),
+                replacement=sampler_config.get('replacement', True),
+                num_samples=sampler_config.get('num_samples'),
+            )
+            unique_weights = sorted({round(float(weight), 4) for weight in sample_weights.tolist()})
+            print(
+                "训练采样器: class_aware | "
+                f"default={sampler_config.get('default_weight', 1.0)} | "
+                f"class_weights={sampler_config.get('class_weights', [1.0] * train_dataset.NUM_CLASSES)} | "
+                f"mode={sampler_config.get('mode', 'max')} | "
+                f"unique_weights={unique_weights}"
+            )
+        elif sampler_type != 'none':
+            raise ValueError(f"Unsupported sampler type: {sampler_type}")
+
     # DataLoader
     train_loader = DataLoader(
         train_dataset,
         batch_size=config['training']['batch_size'],
-        shuffle=True,
+        shuffle=train_sampler is None,
+        sampler=train_sampler,
         num_workers=data_config['num_workers'],
         pin_memory=data_config['pin_memory'],
         drop_last=True,
@@ -74,13 +116,7 @@ def create_dataloaders(config: dict):
 
 
 def main():
-    parser = argparse.ArgumentParser(description='Train UNet++ B4 model')
-    parser.add_argument('--config', type=str, default='configs/train_unetpp_b4.json',
-                        help='Path to config file')
-    parser.add_argument('--device', type=str, default='cuda',
-                        help='Device to use (cuda or cpu)')
-    parser.add_argument('--resume', type=str, default=None,
-                        help='Path to checkpoint to resume from')
+    parser = build_arg_parser()
     args = parser.parse_args()
 
     # 加载配置
@@ -131,6 +167,9 @@ def main():
         weight_decay=config['training']['weight_decay'],
         grad_accumulation=config['training']['grad_accumulation'],
         use_amp=config['training']['use_amp'],
+        total_epochs=config['training']['epochs'],
+        scheduler_name=config['training'].get('scheduler', 'cosine'),
+        scheduler_eta_min=config['training'].get('scheduler_eta_min', 1e-6),
         loss_config=config['loss'],
         checkpoint_config=config,
     )
@@ -144,6 +183,10 @@ def main():
         start_epoch = trainer.epoch  # 从保存的epoch继续
         patience_counter = trainer.patience_counter
         print(f"将从 Epoch {start_epoch + 1} 继续训练")
+    elif args.finetune_from:
+        print(f"\n初始化微调权重: {args.finetune_from}")
+        trainer.load_model_weights(Path(args.finetune_from))
+        print("将从 Epoch 1 开始新的微调实验")
 
     # 开始训练
     print("\n开始训练...")

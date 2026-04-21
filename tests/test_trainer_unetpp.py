@@ -95,6 +95,24 @@ def test_train_epoch_supports_dice_bce_baseline_style_loss():
     assert 0 <= metrics['dice'] <= 1
 
 
+def test_trainer_unetpp_scheduler_uses_configured_total_epochs():
+    """cosine scheduler 的 T_max 应与配置的总 epoch 对齐。"""
+    from src.training.trainer_unetpp import TrainerUNetPP
+
+    trainer = TrainerUNetPP(
+        model=TinySegModel(),
+        device='cpu',
+        num_classes=4,
+        grad_accumulation=1,
+        use_amp=False,
+        total_epochs=80,
+        scheduler_name='cosine',
+        loss_config={'type': 'dice_bce', 'use_boundary': False},
+    )
+
+    assert trainer.scheduler.state_dict()['T_max'] == 80
+
+
 def test_checkpoint_roundtrip_preserves_patience_counter():
     """断点恢复时应保留早停状态。"""
     from src.training.trainer_unetpp import TrainerUNetPP
@@ -175,6 +193,71 @@ def test_checkpoint_roundtrip_preserves_config_metadata():
         restored.load_checkpoint(checkpoint_path)
 
         assert restored.checkpoint_config == checkpoint_config
+
+
+def test_load_model_weights_does_not_restore_training_state():
+    """finetune 初始化应只加载模型权重，不继承旧训练状态。"""
+    from src.training.trainer_unetpp import TrainerUNetPP
+
+    trainer = TrainerUNetPP(
+        model=TinySegModel(),
+        device='cpu',
+        num_classes=4,
+        grad_accumulation=1,
+        use_amp=False,
+        loss_config={'type': 'focal_dice', 'use_boundary': False},
+    )
+    trainer.epoch = 7
+    trainer.best_dice = 0.8
+    trainer.patience_counter = 5
+    trainer.history = [{'epoch': 7, 'val_dice': 0.8}]
+
+    with torch.no_grad():
+        for param in trainer.model.parameters():
+            param.fill_(0.25)
+
+    with tempfile.TemporaryDirectory() as tmpdir:
+        checkpoint_path = Path(tmpdir) / "source_checkpoint.pth"
+        trainer.save_checkpoint(checkpoint_path)
+
+        finetune_trainer = TrainerUNetPP(
+            model=TinySegModel(),
+            device='cpu',
+            num_classes=4,
+            learning_rate=3e-5,
+            grad_accumulation=1,
+            use_amp=False,
+            loss_config={'type': 'dice_bce', 'use_boundary': False},
+        )
+        original_lr = finetune_trainer.optimizer.param_groups[0]['lr']
+
+        finetune_trainer.load_model_weights(checkpoint_path)
+
+        assert finetune_trainer.epoch == 0
+        assert finetune_trainer.best_dice == 0.0
+        assert finetune_trainer.patience_counter == 0
+        assert finetune_trainer.history == []
+        assert finetune_trainer.optimizer.param_groups[0]['lr'] == original_lr
+
+        for param in finetune_trainer.model.parameters():
+            assert torch.allclose(param, torch.full_like(param, 0.25))
+
+
+def test_train_unetpp_parser_rejects_resume_and_finetune_together():
+    """resume 与 finetune-from 语义互斥，不能同时传入。"""
+    from src.training.train_unetpp import build_arg_parser
+
+    parser = build_arg_parser()
+
+    try:
+        parser.parse_args([
+            '--resume', 'old_checkpoint.pth',
+            '--finetune-from', 'source_checkpoint.pth',
+        ])
+    except SystemExit as exc:
+        assert exc.code != 0
+    else:
+        raise AssertionError("Expected parser to reject --resume with --finetune-from")
 
 
 def test_validate_returns_soft_dice_metrics():

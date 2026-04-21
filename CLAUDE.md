@@ -87,16 +87,33 @@ python3 -m src.training.train \
 
 **UNet++ B4 训练：**
 ```bash
-# 使用 UNet++ B4 + Focal Loss + 边界加权
+# 使用 UNet++ B4 + Dice+BCE(pos_weight)
 python3 -m src.training.train_unetpp \
     --config configs/train_unetpp_b4.json \
     --device cuda
 
-# 从检查点恢复
+# 从检查点完整恢复同一个实验
 python3 -m src.training.train_unetpp \
     --config configs/train_unetpp_b4.json \
     --device cuda \
     --resume outputs/unetpp_b4/checkpoints/checkpoint_epoch_10.pth
+
+# R1a 校准微调：只加载旧 B4 模型权重，使用新配置重新初始化训练状态
+python3 -m src.training.train_unetpp \
+    --config configs/train_unetpp_b4_r1a_calib.json \
+    --device cuda \
+    --finetune-from outputs/unetpp_b4/checkpoints/checkpoint_epoch_38.pth
+
+# R1b 温和校准微调
+python3 -m src.training.train_unetpp \
+    --config configs/train_unetpp_b4_r1b_calib.json \
+    --device cuda \
+    --finetune-from outputs/unetpp_b4/checkpoints/checkpoint_epoch_38.pth
+
+# B4-v2a 从头重训：class-aware sampler + 80 epoch cosine
+python3 -m src.training.train_unetpp \
+    --config configs/train_unetpp_b4_v2a.json \
+    --device cuda
 ```
 
 **后台训练：**
@@ -197,8 +214,11 @@ flake8 src/ tests/
 │       ├── export_torchscript.py   # TorchScript导出脚本
 │       └── validate_torchscript.py # TorchScript验证脚本
 ├── configs/
-│   ├── train_baseline.json   # UNet训练配置
-│   └── train_unetpp_b4.json  # UNet++ B4训练配置
+│   ├── train_baseline.json             # UNet训练配置
+│   ├── train_unetpp_b4.json            # UNet++ B4训练配置
+│   ├── train_unetpp_b4_r1a_calib.json  # B4 R1a强校准微调配置
+│   ├── train_unetpp_b4_r1b_calib.json  # B4 R1b温和校准微调配置
+│   └── train_unetpp_b4_v2a.json        # B4-v2a从头重训配置
 ├── tests/
 │   ├── test_unet.py          # 模型单元测试
 │   ├── test_trainer.py       # 训练循环测试

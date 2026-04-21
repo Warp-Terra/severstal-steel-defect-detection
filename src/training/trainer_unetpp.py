@@ -45,6 +45,9 @@ class TrainerUNetPP:
         weight_decay: float = 1e-4,
         grad_accumulation: int = 8,
         use_amp: bool = False,
+        total_epochs: int = 50,
+        scheduler_name: str = 'cosine',
+        scheduler_eta_min: float = 1e-6,
         loss_config: Optional[Dict] = None,
         checkpoint_config: Optional[Dict[str, Any]] = None,
     ):
@@ -76,10 +79,10 @@ class TrainerUNetPP:
         self.criterion = self._create_criterion(loss_config)
 
         # 学习率调度器
-        self.scheduler = optim.lr_scheduler.CosineAnnealingLR(
-            self.optimizer,
-            T_max=50,
-            eta_min=1e-6
+        self.scheduler = self._create_scheduler(
+            scheduler_name=scheduler_name,
+            total_epochs=total_epochs,
+            eta_min=scheduler_eta_min,
         )
 
         # 混合精度
@@ -93,6 +96,32 @@ class TrainerUNetPP:
         self.best_dice = 0.0
         self.patience_counter = 0
         self.history: List[Dict[str, float]] = []
+
+    def _create_scheduler(
+        self,
+        scheduler_name: str,
+        total_epochs: int,
+        eta_min: float,
+    ):
+        """创建学习率调度器。"""
+        scheduler_name = (scheduler_name or 'cosine').lower()
+        total_epochs = max(int(total_epochs), 1)
+        eta_min = float(eta_min)
+
+        if scheduler_name == 'cosine':
+            return optim.lr_scheduler.CosineAnnealingLR(
+                self.optimizer,
+                T_max=total_epochs,
+                eta_min=eta_min
+            )
+
+        if scheduler_name in ('none', 'constant'):
+            return optim.lr_scheduler.LambdaLR(
+                self.optimizer,
+                lr_lambda=lambda epoch: 1.0
+            )
+
+        raise ValueError(f"Unsupported scheduler: {scheduler_name}")
 
     def _create_criterion(self, config: Dict):
         """创建损失函数"""
@@ -191,7 +220,8 @@ class TrainerUNetPP:
             })
 
         # 更新学习率
-        self.scheduler.step()
+        if self.scheduler is not None:
+            self.scheduler.step()
 
         return {
             'loss': total_loss / num_batches,
@@ -386,7 +416,7 @@ class TrainerUNetPP:
             'epoch': self.epoch,
             'model_state_dict': self.model.state_dict(),
             'optimizer_state_dict': self.optimizer.state_dict(),
-            'scheduler_state_dict': self.scheduler.state_dict(),
+            'scheduler_state_dict': self.scheduler.state_dict() if self.scheduler is not None else None,
             'best_dice': self.best_dice,
             'patience_counter': self.patience_counter,
             'history': self.history
@@ -417,12 +447,22 @@ class TrainerUNetPP:
 
         self.model.load_state_dict(checkpoint['model_state_dict'])
         self.optimizer.load_state_dict(checkpoint['optimizer_state_dict'])
-        self.scheduler.load_state_dict(checkpoint['scheduler_state_dict'])
+        scheduler_state = checkpoint.get('scheduler_state_dict')
+        if self.scheduler is not None and scheduler_state is not None:
+            self.scheduler.load_state_dict(scheduler_state)
 
         if 'scaler_state_dict' in checkpoint and self.scaler is not None:
             self.scaler.load_state_dict(checkpoint['scaler_state_dict'])
 
         print(f"✅ 检查点加载成功: Epoch {self.epoch}, Best Dice: {self.best_dice:.4f}")
+
+    def load_model_weights(self, path: Path, strict: bool = True):
+        """仅加载模型权重，用于新实验的微调初始化。"""
+        checkpoint = torch.load(path, map_location=self.device)
+        state_dict = checkpoint.get('model_state_dict', checkpoint)
+        load_result = self.model.load_state_dict(state_dict, strict=strict)
+        print(f"✅ 模型权重加载成功: {path}")
+        return load_result
 
     def _calculate_dice(self, pred: torch.Tensor, target: torch.Tensor) -> float:
         """计算 Dice 系数"""

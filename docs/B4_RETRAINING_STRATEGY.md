@@ -109,6 +109,69 @@ pos_weights: [10.0, 50.0, 1.0, 4.0]
 pos_weights: [8.0, 40.0, 1.5, 5.0]
 ```
 
+### 启动命令
+
+R1 是新实验的微调初始化，必须使用 `--finetune-from`，不要使用 `--resume`。
+
+推荐先跑 R1a：
+
+```bash
+python3 -m src.training.train_unetpp \
+    --config configs/train_unetpp_b4_r1a_calib.json \
+    --device cuda \
+    --finetune-from outputs/unetpp_b4/checkpoints/checkpoint_epoch_38.pth
+```
+
+如果 R1a 把 C3/C4 压得太狠，或者 C1/C2 明显掉点，再跑 R1b：
+
+```bash
+python3 -m src.training.train_unetpp \
+    --config configs/train_unetpp_b4_r1b_calib.json \
+    --device cuda \
+    --finetune-from outputs/unetpp_b4/checkpoints/checkpoint_epoch_38.pth
+```
+
+如果希望放到后台跑：
+
+```bash
+mkdir -p outputs/unetpp_b4_r1a_calib
+nohup python3 -m src.training.train_unetpp \
+    --config configs/train_unetpp_b4_r1a_calib.json \
+    --device cuda \
+    --finetune-from outputs/unetpp_b4/checkpoints/checkpoint_epoch_38.pth \
+    > outputs/unetpp_b4_r1a_calib/train.log 2>&1 &
+```
+
+R1a 输出目录：
+
+```text
+outputs/unetpp_b4_r1a_calib/checkpoints
+```
+
+R1b 输出目录：
+
+```text
+outputs/unetpp_b4_r1b_calib/checkpoints
+```
+
+`--finetune-from` 的语义：
+
+1. 只加载旧 checkpoint 的 `model_state_dict`。
+2. 不加载旧 optimizer。
+3. 不加载旧 scheduler。
+4. 不继承旧 `best_dice`、`patience_counter`、`history`。
+5. 使用当前 R1 config 中的新 loss、learning rate 和输出目录。
+6. 从 epoch 1 开始记录新实验。
+
+`--resume` 只用于断点续训，不用于 R1：
+
+```bash
+python3 -m src.training.train_unetpp \
+    --config configs/train_unetpp_b4.json \
+    --device cuda \
+    --resume outputs/unetpp_b4/checkpoints/checkpoint_epoch_10.pth
+```
+
 ### 理由
 
 当前 B4 配置使用：

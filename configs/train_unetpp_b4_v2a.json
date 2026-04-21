@@ -1,0 +1,47 @@
+{
+  "model": {
+    "name": "unetplusplus",
+    "encoder": "efficientnet-b4",
+    "encoder_weights": "imagenet",
+    "in_channels": 3,
+    "classes": 4,
+    "activation": null
+  },
+  "loss": {
+    "type": "dice_bce",
+    "dice_weight": 0.5,
+    "bce_weight": 0.5,
+    "pos_weights": [10.0, 50.0, 2.0, 8.0],
+    "use_boundary": false
+  },
+  "training": {
+    "epochs": 80,
+    "batch_size": 2,
+    "learning_rate": 0.0002,
+    "weight_decay": 0.01,
+    "grad_accumulation": 8,
+    "use_amp": true,
+    "early_stopping_patience": 15,
+    "scheduler": "cosine",
+    "scheduler_eta_min": 0.000001,
+    "warmup_epochs": 0
+  },
+  "data": {
+    "train_split": "data/splits/train_split.csv",
+    "val_split": "data/splits/val_split.csv",
+    "train_images_dir": "train_images",
+    "num_workers": 2,
+    "pin_memory": false,
+    "sampler": {
+      "type": "class_aware",
+      "default_weight": 1.0,
+      "class_weights": [1.5, 3.0, 1.0, 1.5],
+      "mode": "max",
+      "replacement": true
+    }
+  },
+  "output": {
+    "checkpoint_dir": "outputs/unetpp_b4_v2a/checkpoints",
+    "log_dir": "outputs/unetpp_b4_v2a/logs"
+  }
+}

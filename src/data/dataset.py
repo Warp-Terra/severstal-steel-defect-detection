@@ -3,9 +3,8 @@
 支持多类别分割任务
 """
 
-import os
 from pathlib import Path
-from typing import Tuple, Optional, Callable
+from typing import Tuple, Optional, Callable, Dict
 
 import numpy as np
 import pandas as pd
@@ -45,25 +44,29 @@ class SteelDataset(Dataset):
 
         # 构建图像到掩码的映射
         self.image_ids = self.df['ImageId'].unique()
-        self.image_to_masks = self._build_mask_mapping()
+        self.image_to_masks, self.image_to_class_presence = self._build_mask_mapping()
 
-    def _build_mask_mapping(self) -> dict:
-        """构建图像ID到多类别掩码的映射"""
+    def _build_mask_mapping(self) -> Tuple[Dict[str, np.ndarray], Dict[str, np.ndarray]]:
+        """构建图像ID到多类别掩码和类别存在标记的映射。"""
         mapping = {}
+        class_presence = {}
         for image_id in self.image_ids:
             image_df = self.df[self.df['ImageId'] == image_id]
             masks = np.zeros(
                 (self.NUM_CLASSES, self.IMAGE_HEIGHT, self.IMAGE_WIDTH),
                 dtype=np.uint8
             )
+            present = np.zeros(self.NUM_CLASSES, dtype=bool)
             for _, row in image_df.iterrows():
                 class_id = int(row['ClassId']) - 1  # 转为0-indexed
                 rle = row['EncodedPixels']
                 if pd.notna(rle):
                     mask = rle_decode(rle, (self.IMAGE_HEIGHT, self.IMAGE_WIDTH))
                     masks[class_id] = mask
+                    present[class_id] = True
             mapping[image_id] = masks
-        return mapping
+            class_presence[image_id] = present
+        return mapping, class_presence
 
     def __len__(self) -> int:
         return len(self.image_ids)
@@ -108,6 +111,47 @@ class SteelDataset(Dataset):
     def get_image_ids(self) -> np.ndarray:
         """获取所有图像ID"""
         return self.image_ids.copy()
+
+    def get_class_presence(self, image_id: str) -> np.ndarray:
+        """获取图像包含的类别标记。"""
+        return self.image_to_class_presence[image_id].copy()
+
+    def build_sample_weights(
+        self,
+        class_weights,
+        default_weight: float = 1.0,
+        mode: str = 'max'
+    ) -> torch.DoubleTensor:
+        """按图像包含的类别构建采样权重。"""
+        if len(class_weights) != self.NUM_CLASSES:
+            raise ValueError(
+                f"class_weights length must be {self.NUM_CLASSES}, got {len(class_weights)}"
+            )
+        if mode not in ('max', 'sum'):
+            raise ValueError(f"Unsupported sample weight mode: {mode}")
+
+        default_weight = float(default_weight)
+        class_weights = [float(weight) for weight in class_weights]
+        sample_weights = []
+
+        for image_id in self.image_ids:
+            present = self.image_to_class_presence[image_id]
+            active_weights = [
+                class_weights[class_idx]
+                for class_idx, is_present in enumerate(present)
+                if is_present
+            ]
+
+            if not active_weights:
+                sample_weights.append(default_weight)
+                continue
+
+            if mode == 'max':
+                sample_weights.append(max([default_weight] + active_weights))
+            else:
+                sample_weights.append(max(default_weight, sum(active_weights)))
+
+        return torch.as_tensor(sample_weights, dtype=torch.double)
 
 
 def create_datasets(

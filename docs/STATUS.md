@@ -192,12 +192,105 @@ Phase 5: 模型集成          [████░░░░░░] 40%  (A2 达到 
 2. [x] A1 硬切换 + 放宽 min_size → **0.854** ✅
 3. [x] **A2：C1/C2=B4, C3/C4=0.6*B0+0.4*B4** → **0.863** ✅
 4. [x] **A3/A4：C3/C4 权重精细搜索** → **A4b 0.86430 当前最佳** ✅
-5. [ ] **停止 ensemble 微调，启动 B4 重训练** 🎯
+5. [x] **停止 ensemble 微调，完成 B4 R1 校准微调验证** ✅
+6. [x] **完成 B4-v2a 从头重训并判定结果为负** ✅
+7. [ ] **做 B4-v2a / 原始 B4 的小规模 checkpoint sanity sweep** 🎯
+8. [x] **完成 B4-v2b 配置与命令准备** ✅
+9. [ ] **启动 B4-v2b（降低 sampler 强度）** 🎯
 
 **下一步**:
-1. **判定 ensemble 天花板约为 0.8643**，进一步微调（0.15B0/0.85B4）的边际收益预期 <0.001
-2. **立即启动 B4 重训练**：目标是单模型从 0.860 提升到 0.870+
-3. B4 重训练方向：更强增强 + 更长 epoch (80-100) + 可能换 FocalDiceLoss
+1. **判定 ensemble 天花板约为 0.8643**，继续微调旧 B4 checkpoint 的边际收益已经很小
+2. **R1 结论**：`R1a` 过强，`R1b` 更健康但仍未明显超过原始 B4，上限仍受训练流程本身限制
+3. **B4-v2a 结果**：从头重训在 `epoch 30` 早停，最佳验证 `Hard Dice = 0.7583`，未超过原始 `B4 epoch 38` 的 `0.7606`
+4. **当前判断**：`class-aware sampler` 与原始 `pos_weights=[10, 50, 2, 8]` 叠加后，存在过补偿风险；这次结果不支持继续沿用同配置
+5. **B4-v2a 启动命令保留如下，便于追溯实验来源**：
+   ```bash
+   python3 -m src.training.train_unetpp \
+       --config configs/train_unetpp_b4_v2a.json \
+       --device cuda
+   ```
+6. 后台训练命令：
+   ```bash
+   mkdir -p outputs/unetpp_b4_v2a
+   nohup python3 -m src.training.train_unetpp \
+       --config configs/train_unetpp_b4_v2a.json \
+       --device cuda \
+       > outputs/unetpp_b4_v2a/train.log 2>&1 &
+   ```
+7. **B4-v2b 配置已完成**：`configs/train_unetpp_b4_v2b.json`
+8. **B4-v2b 启动命令**：
+   ```bash
+   python3 -m src.training.train_unetpp \
+       --config configs/train_unetpp_b4_v2b.json \
+       --device cuda
+   ```
+9. **当前主线**：先做小规模 checkpoint sanity sweep，然后启动更温和的 `B4-v2b`
+
+### B4-v2b Orin 更新清单
+
+如果 Orin 已经同步过 `B4-v2a` 训练代码，这次最少只需要更新：
+
+```text
+configs/train_unetpp_b4_v2b.json
+```
+
+如果 Orin 还没有同步过 `B4-v2a` 相关训练代码，则最少需要一起更新：
+
+```text
+src/data/dataset.py
+src/data/sampler.py
+src/data/__init__.py
+src/training/train_unetpp.py
+src/training/trainer_unetpp.py
+configs/train_unetpp_b4_v2b.json
+```
+
+### B4-v2a 实际结果记录
+
+`B4-v2a` 第一版从头训练的关键结果：
+
+1. `epoch 30` 早停（`patience=15`）
+2. 最佳验证 `Hard Dice = 0.7583`
+3. `epoch 29`：
+   - `Hard Dice = 0.7582`
+   - `Soft Dice (global) = 0.7329`
+   - `Mean Soft Dice = 0.6313`
+4. 原始 `B4 epoch 38`：
+   - `Hard Dice = 0.7606`
+   - `Soft Dice (global) = 0.7411`
+   - `Mean Soft Dice = 0.6537`
+
+结论：
+
+```text
+B4-v2a 第一版未能超过原始 B4
++ 不是训练时长不够
++ 更像是 sampler 与大 pos_weight 叠加后过补偿
+```
+
+### 当前训练中的已知 review 项
+
+在 `B4-v2a` 代码落地后，收到一轮针对训练代码的 review。当前处理结论如下：
+
+1. **当前这轮 `B4-v2a` from-scratch 训练不需要停止**
+2. review 中最重要的问题是：`resume` 时 `scheduler` 的 `T_max` 会被旧 checkpoint 覆盖
+3. 该问题影响“断点续训 / 改配置后继续训练”的场景
+4. **不影响当前这种从头启动的 `B4-v2a` 训练**
+5. 另一个值得修复的问题是空字符串 `RLE` 会被误判为类别存在，但当前 `train_split.csv` / `val_split.csv` 中未发现该数据形态
+
+因此当前策略是：
+
+```text
+本轮训练继续跑完
++ 训练结束后再修复 review 中的高优先级问题
+```
+
+### 训练后优先修复清单
+
+1. `resume` 时校验并修正 `scheduler.T_max`
+2. 空字符串 `RLE` 的防御性过滤
+3. `warmup_epochs` 配置与实现对齐
+4. `torch.load(..., weights_only=False)` 的兼容写法
 
 ---
 
